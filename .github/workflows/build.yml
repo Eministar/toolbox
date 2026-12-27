@@ -1,0 +1,40 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      TOOLBOX_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version bestimmen
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF_NAME#v}"; else v="0.0.$GITHUB_RUN_NUMBER"; fi
+          echo "TOOLBOX_VERSION=$v" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - name: Installer bauen
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = (Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1).FullName
+          & $iscc "/DVersion=$env:TOOLBOX_VERSION" installer\toolbox.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Toolbox-Setup
+          path: dist/Toolbox-Setup.exe
+      - name: Release veröffentlichen
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/Toolbox-Setup.exe --generate-notes
