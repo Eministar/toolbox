@@ -1,4 +1,4 @@
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
+﻿Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class W {
@@ -54,6 +54,19 @@ Open "Unicode-Zeichen"; Search "pfeil"; Shot "3-unicode"
 Open "Meine Sammlung"; Shot "4-sammlung"
 Open "Textbausteine"; Shot "5-textbausteine"
 Open "Einstellungen"; Shot "6-einstellungen"
+
+Open "Audio-Rekorder"; Shot "7-rekorder"
+function Press($name) {
+  $b = Find ([System.Windows.Automation.AutomationElement]::NameProperty) $name
+  if (-not $b) { Write-Host "NICHT GEFUNDEN: Knopf $name"; return }
+  $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+$aufnehmen = "$([char]0x25CF) Aufnehmen"
+$stopp = "$([char]0x25A0) Stopp"
+Press $aufnehmen; Start-Sleep 4; Shot "8-rekorder-laeuft"
+if (Find ([System.Windows.Automation.AutomationElement]::NameProperty) $stopp) { Press $stopp; Start-Sleep 2; Shot "9-rekorder-fertig" }
+Get-ChildItem "$env:USERPROFILE\Music\Toolbox" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "DATEI: $($_.Name) $($_.Length) Bytes" }
+Get-CimInstance Win32_SoundDevice | ForEach-Object { Write-Host "AUDIOGERAET: $($_.Name)" }
 
 $root.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
 Start-Sleep 3
