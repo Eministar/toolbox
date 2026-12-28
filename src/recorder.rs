@@ -13,6 +13,7 @@ struct Recording {
     peak: Arc<AtomicU32>,
     thread: JoinHandle<Result<(), String>>,
     started: Instant,
+    path: PathBuf,
 }
 
 /// Global, damit auch „Beenden“ im Tray die Datei sauber abschließen kann.
@@ -41,10 +42,12 @@ pub fn has_failed() -> bool {
 }
 
 /// Beendet die Aufnahme und schließt die Datei ab.
-pub fn stop() -> Result<(), String> {
-    let Some(recording) = ACTIVE.lock().unwrap().take() else { return Ok(()) };
+/// Gibt die WAV-Datei zurück, auch wenn die Aufnahme mit einem Fehler endete.
+pub fn stop() -> Option<(PathBuf, Result<(), String>)> {
+    let recording = ACTIVE.lock().unwrap().take()?;
     recording.stop.store(true, Ordering::Relaxed);
-    recording.thread.join().unwrap_or_else(|_| Err("Aufnahme abgestürzt.".into()))
+    let result = recording.thread.join().unwrap_or_else(|_| Err("Aufnahme abgestürzt.".into()));
+    Some((recording.path, result))
 }
 
 pub fn start(pc_audio: bool, name: &str) -> Result<(), String> {
@@ -57,6 +60,7 @@ pub fn start(pc_audio: bool, name: &str) -> Result<(), String> {
     let peak = Arc::new(AtomicU32::new(0));
     let (ready, started) = mpsc::channel();
     let (flag, level) = (stop.clone(), peak.clone());
+    let target = path.clone();
     // Die Audio-Streams bleiben auf diesem Thread.
     let thread = std::thread::spawn(move || {
         let result = record(pc_audio, &path, &flag, &level, &ready);
@@ -66,7 +70,7 @@ pub fn start(pc_audio: bool, name: &str) -> Result<(), String> {
         result
     });
     started.recv().map_err(|_| "Aufnahme abgestürzt.".to_string())??;
-    *ACTIVE.lock().unwrap() = Some(Recording { stop, peak, thread, started: Instant::now() });
+    *ACTIVE.lock().unwrap() = Some(Recording { stop, peak, thread, started: Instant::now(), path: target });
     Ok(())
 }
 
@@ -185,11 +189,19 @@ pub fn list() -> Vec<(String, String)> {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
-            let stem = name.strip_suffix(".wav")?;
-            let reader = hound::WavReader::open(entry.path()).ok()?;
-            let seconds = u64::from(reader.duration() / reader.spec().sample_rate.max(1));
+            let (stem, extension) = name.rsplit_once('.')?;
+            if !matches!(extension, "wav" | "mp3" | "ogg") {
+                return None;
+            }
+            // Die Dauer steht nur bei WAV einfach im Dateikopf.
+            let length = hound::WavReader::open(entry.path())
+                .map(|r| {
+                    let seconds = u64::from(r.duration() / r.spec().sample_rate.max(1));
+                    format!("    {}", clock(Duration::from_secs(seconds)))
+                })
+                .unwrap_or_default();
             let size = entry.metadata().ok()?.len() as f64 / 1_000_000.0;
-            let label = format!("{stem}    {}    {size:.1} MB", clock(Duration::from_secs(seconds)));
+            let label = format!("{stem}    {}{length}    {size:.1} MB", extension.to_uppercase());
             Some((name, label))
         })
         .collect();

@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 
+mod convert;
 mod data;
 mod recorder;
 mod system;
 mod update;
 
+use convert::Format;
 use data::{Found, STORE, Snippet};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -53,6 +55,8 @@ enum Message {
     Record,
     Play,
     OpenFolder,
+    Format(Option<usize>),
+    Converted(Result<(), String>),
     Autostart(bool),
     AutoUpdate(bool),
     CheckUpdate,
@@ -79,6 +83,8 @@ struct Toolbox {
     ticks: u32,
     pc_audio: bool,
     level: f64,
+    /// Aufnahmen, die gerade noch umgewandelt werden.
+    converting: usize,
     autostart: bool,
     update: Option<Update>,
     update_status: String,
@@ -200,18 +206,6 @@ impl Toolbox {
         }
     }
 
-    fn stop_recording(&mut self) {
-        self.status = match recorder::stop() {
-            Ok(()) => "Aufnahme gespeichert.".into(),
-            Err(error) => error,
-        };
-        self.level = 0.0;
-        if self.page == Page::Recorder {
-            self.selected = None;
-            self.refresh();
-        }
-    }
-
     fn delete(&mut self) {
         let Some(value) = self.selected_value() else {
             self.status = "Erst einen Eintrag anklicken.".into();
@@ -237,9 +231,35 @@ impl Toolbox {
 }
 
 impl Toolbox {
+    fn stop_recording(&mut self, context: &ComponentContext<Self>) {
+        let Some((wav, result)) = recorder::stop() else { return };
+        let format = STORE.lock().unwrap().format;
+        self.status = match result {
+            Ok(()) if format == Format::Wav => "Aufnahme gespeichert.".into(),
+            Ok(()) => "Wird umgewandelt…".into(),
+            Err(ref error) => error.clone(),
+        };
+        // Bei einem Fehler bleibt die WAV-Datei, wie sie ist.
+        if result.is_ok() && format != Format::Wav {
+            self.converting += 1;
+            let _ = context.spawn_background(move |_| {
+                Message::Converted(convert::convert(&wav, format).map(drop))
+            });
+        }
+        self.level = 0.0;
+        self.refresh_recordings();
+    }
+
+    fn refresh_recordings(&mut self) {
+        if self.page == Page::Recorder {
+            self.selected = None;
+            self.refresh();
+        }
+    }
+
     fn install(&mut self, context: &ComponentContext<Self>) {
         let Some(update) = self.update.clone() else { return };
-        if recorder::is_recording() {
+        if recorder::is_recording() || self.converting > 0 {
             self.update_status = "Erst die Aufnahme stoppen, dann aktualisieren.".into();
             return;
         }
@@ -320,6 +340,7 @@ impl Component for Toolbox {
             ticks: 0,
             pc_audio: false,
             level: 0.0,
+            converting: 0,
             autostart: system::autostart(),
             update: None,
             update_status: String::new(),
@@ -339,7 +360,7 @@ impl Component for Toolbox {
                 }
                 self.poll_clipboard();
                 if recorder::has_failed() {
-                    self.stop_recording();
+                    self.stop_recording(context);
                 } else if let Some((duration, level)) = recorder::progress() {
                     self.level = level;
                     self.status = format!("● Aufnahme läuft   {}", recorder::clock(duration));
@@ -387,7 +408,7 @@ impl Component for Toolbox {
             Message::Install => self.install(context),
             Message::Installed(Ok(())) => {
                 // Der Installer läuft; Platz machen, damit er die Dateien ersetzen kann.
-                let _ = recorder::stop();
+                recorder::stop();
                 system::remove_tray_icon();
                 std::process::exit(0);
             }
@@ -438,7 +459,7 @@ impl Component for Toolbox {
             Message::PcAudio(on) => self.pc_audio = on,
             Message::Record => {
                 if recorder::is_recording() {
-                    self.stop_recording();
+                    self.stop_recording(context);
                 } else {
                     let name = format!("Aufnahme {}", system::timestamp());
                     self.status = match recorder::start(self.pc_audio, &name) {
@@ -446,6 +467,22 @@ impl Component for Toolbox {
                         Err(error) => error,
                     };
                 }
+            }
+            Message::Format(Some(index)) => {
+                if let Some(&format) = Format::ALL.get(index)
+                    && STORE.lock().unwrap().format != format
+                {
+                    self.edit(|s| s.format = format);
+                }
+            }
+            Message::Format(None) => {}
+            Message::Converted(result) => {
+                self.converting = self.converting.saturating_sub(1);
+                self.status = match result {
+                    Ok(()) => "Aufnahme gespeichert.".into(),
+                    Err(error) => error,
+                };
+                self.refresh_recordings();
             }
             Message::Play => match self.selected_value() {
                 Some(name) => self.explorer(recorder::folder().join(name)),
@@ -530,6 +567,11 @@ impl Component for Toolbox {
                             .on_content("PC-Ton (was du gerade hörst)")
                             .is_on(self.pc_audio)
                             .on_toggled(context.callback(Message::PcAudio)),
+                        ComboBox::new()
+                            .header("Format")
+                            .items_source(["WAV (unkomprimiert)", "MP3", "OGG"])
+                            .selected_index(Format::ALL.iter().position(|&f| f == STORE.lock().unwrap().format))
+                            .on_selection_changed(context.callback(Message::Format)),
                         row(vec![
                             button(label, Message::Record, style).into(),
                             button("Abspielen", Message::Play, ButtonStyle::Default).into(),
