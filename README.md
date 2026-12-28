@@ -15,6 +15,7 @@ Die .exe liegt in `target\release` und braucht die Dateien und Unterordner daneb
 - **Zwischenablage:** die letzten 50 Texte, nur im Arbeitsspeicher. Anklicken kopiert.
 - **Emojis / Unicode:** deutsch oder englisch suchen, auch `U+2500`. Anklicken kopiert.
 - **Meine Sammlung:** Trennzeichen und anderes speichern.
+- **Audio-Rekorder:** Mikrofon oder PC-Ton als WAV nach `Musik\Toolbox`.
 - **Textbausteine:** Kürzel in einem beliebigen Programm tippen, z. B. `;mail`.
 - **Strg+Alt+Leertaste:** Toolbox nach vorne holen.
 
