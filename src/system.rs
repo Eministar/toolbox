@@ -122,6 +122,7 @@ unsafe fn tray_menu(window: HWND) {
         match choice {
             1 => show(),
             2 => {
+                let _ = crate::recorder::stop();
                 remove_tray_icon();
                 std::process::exit(0);
             }
@@ -211,6 +212,30 @@ pub fn first_instance() -> bool {
 pub fn clipboard_is_secret() -> bool {
     let name = wide("ExcludeClipboardContentFromMonitorProcessing");
     unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(name.as_ptr())) != 0 }
+}
+
+/// Zeitstempel für Dateinamen.
+pub fn timestamp() -> String {
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    format!("{}-{:02}-{:02} {:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+}
+
+/// Verschiebt eine Datei in den Papierkorb.
+pub fn recycle(path: &std::path::Path) -> bool {
+    // Die Liste braucht zwei Nullen am Ende.
+    let mut from = wide(&path.to_string_lossy());
+    from.push(0);
+    unsafe {
+        let mut operation: SHFILEOPSTRUCTW = std::mem::zeroed();
+        operation.wFunc = FO_DELETE;
+        operation.pFrom = from.as_ptr();
+        operation.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        SHFileOperationW(&mut operation) == 0
+    }
 }
 
 pub fn clipboard_version() -> u32 {

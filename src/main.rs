@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod data;
+mod recorder;
 mod system;
 mod update;
 
@@ -23,14 +24,16 @@ enum Page {
     Collection,
     Snippets,
     Settings,
+    Recorder,
 }
 
-const PAGES: [(Page, &str, &str, Symbol); 6] = [
+const PAGES: [(Page, &str, &str, Symbol); 7] = [
     (Page::Clipboard, "clip", "Zwischenablage", Symbol::Paste),
     (Page::Emoji, "emoji", "Emojis", Symbol::Emoji2),
     (Page::Unicode, "unicode", "Unicode-Zeichen", Symbol::Character),
     (Page::Collection, "list", "Meine Sammlung", Symbol::Favorite),
     (Page::Snippets, "snippets", "Textbausteine", Symbol::Edit),
+    (Page::Recorder, "recorder", "Audio-Rekorder", Symbol::Microphone),
     (Page::Settings, "settings", "Einstellungen", Symbol::Setting),
 ];
 
@@ -46,6 +49,10 @@ enum Message {
     Add,
     Delete,
     Clear,
+    PcAudio(bool),
+    Record,
+    Play,
+    OpenFolder,
     Autostart(bool),
     AutoUpdate(bool),
     CheckUpdate,
@@ -70,6 +77,8 @@ struct Toolbox {
     results: Vec<Found>,
     timer: ComponentTimer,
     ticks: u32,
+    pc_audio: bool,
+    level: f64,
     autostart: bool,
     update: Option<Update>,
     update_status: String,
@@ -87,6 +96,11 @@ impl Toolbox {
             Page::Emoji => data::search_emojis(&self.search),
             Page::Unicode => data::search_unicode(&self.search),
             Page::Settings => Vec::new(),
+            Page::Recorder => recorder::list()
+                .into_iter()
+                .filter(|(name, _)| matches(name))
+                .map(|(value, label)| Found { value, label })
+                .collect(),
             Page::Clipboard => self.history.iter().filter(|t| matches(t)).map(plain).collect(),
             Page::Collection => {
                 let store = STORE.lock().unwrap();
@@ -175,15 +189,44 @@ impl Toolbox {
         self.refresh();
     }
 
+    fn selected_value(&self) -> Option<String> {
+        self.selected.and_then(|i| self.results.get(i)).map(|f| f.value.clone())
+    }
+
+    /// Öffnet Ordner oder Datei mit dem Standardprogramm.
+    fn explorer(&mut self, path: std::path::PathBuf) {
+        if let Err(error) = std::process::Command::new("explorer").arg(path).spawn() {
+            self.status = format!("Öffnen fehlgeschlagen: {error}");
+        }
+    }
+
+    fn stop_recording(&mut self) {
+        self.status = match recorder::stop() {
+            Ok(()) => "Aufnahme gespeichert.".into(),
+            Err(error) => error,
+        };
+        self.level = 0.0;
+        if self.page == Page::Recorder {
+            self.selected = None;
+            self.refresh();
+        }
+    }
+
     fn delete(&mut self) {
-        let Some(value) = self.selected.and_then(|i| self.results.get(i)).map(|f| f.value.clone())
-        else {
+        let Some(value) = self.selected_value() else {
             self.status = "Erst einen Eintrag anklicken.".into();
             return;
         };
         match self.page {
             Page::Collection => self.edit(|s| s.collection.retain(|v| v != &value)),
             Page::Snippets => self.edit(|s| s.snippets.retain(|v| v.trigger != value)),
+            Page::Recorder => {
+                self.status = if system::recycle(&recorder::folder().join(&value)) {
+                    "In den Papierkorb verschoben.".into()
+                } else {
+                    "Löschen hat nicht geklappt (läuft die Aufnahme noch?).".into()
+                };
+            }
             _ => return,
         }
         self.first.clear();
@@ -196,6 +239,10 @@ impl Toolbox {
 impl Toolbox {
     fn install(&mut self, context: &ComponentContext<Self>) {
         let Some(update) = self.update.clone() else { return };
+        if recorder::is_recording() {
+            self.update_status = "Erst die Aufnahme stoppen, dann aktualisieren.".into();
+            return;
+        }
         if std::mem::replace(&mut self.installing, true) {
             return;
         }
@@ -271,6 +318,8 @@ impl Component for Toolbox {
             results: Vec::new(),
             timer: tick(context),
             ticks: 0,
+            pc_audio: false,
+            level: 0.0,
             autostart: system::autostart(),
             update: None,
             update_status: String::new(),
@@ -289,6 +338,12 @@ impl Component for Toolbox {
                     let _ = context.run_window(|w| Message::Window(w.as_raw() as isize));
                 }
                 self.poll_clipboard();
+                if recorder::has_failed() {
+                    self.stop_recording();
+                } else if let Some((duration, level)) = recorder::progress() {
+                    self.level = level;
+                    self.status = format!("● Aufnahme läuft   {}", recorder::clock(duration));
+                }
                 self.timer = tick(context);
                 self.ticks += 1;
                 if self.ticks.is_multiple_of(UPDATE_EVERY) {
@@ -332,6 +387,7 @@ impl Component for Toolbox {
             Message::Install => self.install(context),
             Message::Installed(Ok(())) => {
                 // Der Installer läuft; Platz machen, damit er die Dateien ersetzen kann.
+                let _ = recorder::stop();
                 system::remove_tray_icon();
                 std::process::exit(0);
             }
@@ -360,6 +416,7 @@ impl Component for Toolbox {
             Message::Pick(Some(index)) => {
                 let Some(value) = self.results.get(index).map(|f| f.value.clone()) else { return };
                 match self.page {
+                    Page::Recorder => self.selected = Some(index),
                     Page::Snippets => {
                         self.selected = Some(index);
                         let store = STORE.lock().unwrap();
@@ -378,6 +435,26 @@ impl Component for Toolbox {
             }
             Message::Pick(None) => {}
             Message::Add => self.add(),
+            Message::PcAudio(on) => self.pc_audio = on,
+            Message::Record => {
+                if recorder::is_recording() {
+                    self.stop_recording();
+                } else {
+                    let name = format!("Aufnahme {}", system::timestamp());
+                    self.status = match recorder::start(self.pc_audio, &name) {
+                        Ok(()) => "● Aufnahme läuft   00:00:00".into(),
+                        Err(error) => error,
+                    };
+                }
+            }
+            Message::Play => match self.selected_value() {
+                Some(name) => self.explorer(recorder::folder().join(name)),
+                None => self.status = "Erst eine Aufnahme anklicken.".into(),
+            },
+            Message::OpenFolder => {
+                let _ = std::fs::create_dir_all(recorder::folder());
+                self.explorer(recorder::folder());
+            }
             Message::Delete => self.delete(),
             Message::Clear => {
                 self.history.clear();
@@ -437,6 +514,32 @@ impl Component for Toolbox {
                     ]),
                 ))
                 .into(),
+            Page::Recorder => {
+                let recording = recorder::is_recording();
+                let (label, style) = if recording {
+                    ("■ Stopp", ButtonStyle::Default)
+                } else {
+                    ("● Aufnehmen", ButtonStyle::Accent)
+                };
+                StackPanel::new()
+                    .spacing(8.0)
+                    .children((
+                        ToggleSwitch::new()
+                            .header("Quelle")
+                            .off_content("Mikrofon")
+                            .on_content("PC-Ton (was du gerade hörst)")
+                            .is_on(self.pc_audio)
+                            .on_toggled(context.callback(Message::PcAudio)),
+                        row(vec![
+                            button(label, Message::Record, style).into(),
+                            button("Abspielen", Message::Play, ButtonStyle::Default).into(),
+                            button("Ordner öffnen", Message::OpenFolder, ButtonStyle::Default).into(),
+                            button("Löschen", Message::Delete, ButtonStyle::Default).into(),
+                        ]),
+                        ProgressBar::new().maximum(100.0).value(self.level),
+                    ))
+                    .into()
+            }
             _ => StackPanel::new().into(),
         };
 
