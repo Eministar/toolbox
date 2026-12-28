@@ -1,4 +1,5 @@
 //! Gespeicherte Daten und die Suche.
+use crate::convert::Format;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +17,8 @@ pub struct Store {
     pub snippets: Vec<Snippet>,
     #[serde(default = "yes")]
     pub auto_update: bool,
+    #[serde(default)]
+    pub format: Format,
 }
 
 fn yes() -> bool {
@@ -27,6 +30,7 @@ impl Default for Store {
         let snippet = |t: &str, x: &str| Snippet { trigger: t.into(), text: x.into() };
         Self {
             auto_update: true,
+            format: Format::default(),
             collection: ["•", "·", "→", "—", "|", "✦", "────────────", "═══════ ✦ ═══════", r"¯\_(ツ)_/¯"]
                 .map(String::from)
                 .to_vec(),

@@ -122,7 +122,7 @@ unsafe fn tray_menu(window: HWND) {
         match choice {
             1 => show(),
             2 => {
-                let _ = crate::recorder::stop();
+                crate::recorder::stop();
                 remove_tray_icon();
                 std::process::exit(0);
             }
